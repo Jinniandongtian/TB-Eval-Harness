@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -253,6 +255,13 @@ def oracle_cmd(
         "--remove-images",
         help="Remove built task Docker images after each Oracle check.",
     ),
+    concurrency: int = typer.Option(
+        1,
+        "--concurrency",
+        "-j",
+        min=1,
+        help="Number of tasks to run Oracle verification on concurrently.",
+    ),
     output: Optional[Path] = typer.Option(
         None,
         "--output",
@@ -309,39 +318,57 @@ def oracle_cmd(
         console.print(f"[bold red]Sandbox connection error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
 
-    results: List[OracleTaskResult] = []
-    for idx, task in enumerate(tasks, start=1):
-        console.print(
-            f"[{idx}/{len(tasks)}] [cyan]{task.task_id}[/cyan] "
-            f"(format={task.format_version}, timeout={task.timeout_sec}s) ..."
-        )
+    results_by_id: Dict[str, OracleTaskResult] = {}
+    print_lock = threading.Lock()
+    done_count = 0
+
+    def _run_one(task: Any) -> OracleTaskResult:
+        nonlocal done_count
         res = runner.run_oracle(
             task,
             verifier=verifier,
             nocache=nocache,
             remove_image=remove_images,
         )
-        results.append(res)
-
-        if res.error:
-            console.print(f"  -> [bold yellow]ERROR[/bold yellow]: {res.error}")
-        elif res.passed:
-            console.print(f"  -> [bold green]PASS[/bold green] ({res.total_time_s:.1f}s)")
-        else:
-            console.print(
-                f"  -> [bold red]FAIL[/bold red] "
-                f"(solve_exit={res.solution_exit_code}, "
-                f"verify_exit={res.outcome.verifier_exit_code if res.outcome else '-'})"
+        with print_lock:
+            done_count += 1
+            header = (
+                f"[{done_count}/{len(tasks)}] [cyan]{task.task_id}[/cyan] "
+                f"(format={task.format_version}, timeout={task.timeout_sec}s)"
             )
-            if verbose and res.outcome:
-                if res.outcome.verifier_stdout:
-                    console.print(
-                        f"[dim]--- verifier stdout ---\n{res.outcome.verifier_stdout}[/dim]"
-                    )
-                if res.outcome.verifier_stderr:
-                    console.print(
-                        f"[dim]--- verifier stderr ---\n{res.outcome.verifier_stderr}[/dim]"
-                    )
+            if res.error:
+                console.print(f"{header} -> [bold yellow]ERROR[/bold yellow]: {res.error}")
+            elif res.passed:
+                console.print(f"{header} -> [bold green]PASS[/bold green] ({res.total_time_s:.1f}s)")
+            else:
+                console.print(
+                    f"{header} -> [bold red]FAIL[/bold red] "
+                    f"(solve_exit={res.solution_exit_code}, "
+                    f"verify_exit={res.outcome.verifier_exit_code if res.outcome else '-'})"
+                )
+                if verbose and res.outcome:
+                    if res.outcome.verifier_stdout:
+                        console.print(
+                            f"[dim]--- verifier stdout ---\n{res.outcome.verifier_stdout}[/dim]"
+                        )
+                    if res.outcome.verifier_stderr:
+                        console.print(
+                            f"[dim]--- verifier stderr ---\n{res.outcome.verifier_stderr}[/dim]"
+                        )
+        return res
+
+    if concurrency <= 1 or len(tasks) <= 1:
+        for task in tasks:
+            res = _run_one(task)
+            results_by_id[task.task_id] = res
+    else:
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(tasks))) as pool:
+            futures = {pool.submit(_run_one, task): task.task_id for task in tasks}
+            for fut in as_completed(futures):
+                res = fut.result()
+                results_by_id[res.task_id] = res
+
+    results: List[OracleTaskResult] = [results_by_id[t.task_id] for t in tasks]
 
     passed_count = sum(1 for r in results if r.passed)
     error_count = sum(1 for r in results if r.error is not None)

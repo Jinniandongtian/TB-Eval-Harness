@@ -1,0 +1,37 @@
+# Terminal-Bench 2.0 Curated Evaluation Suite (benchmark_v1)
+# Funnel: 89 official TB2 tasks -> 22 lightweight single-container candidates -> 19 spotless Oracle-PASS tasks
+# Excluded during Oracle vetting:
+#   - fix-git: upstream Dockerfile setup.sh build error (exit 128)
+#   - query-optimize: verifier runtime 521.8s (too slow for multi-trial ablations)
+#   - git-multibranch: solve.sh exited 127 despite test pass
+#
+# Composition: 13 medium + 6 hard = 19 tasks across 8 domains (all Oracle PASS with sol_exit=0)
+
+# --- Software Engineering & Debugging (7) ---
+cancel-async-tasks             # hard   | software-engineering  | oracle_verify=41.1s
+git-leak-recovery              # medium | software-engineering  | oracle_verify=32.1s
+kv-store-grpc                  # medium | software-engineering  | oracle_verify=16.9s
+polyglot-c-py                  # medium | software-engineering  | oracle_verify=29.3s
+schemelike-metacircular-eval   # medium | software-engineering  | oracle_verify=97.6s
+sqlite-db-truncate             # medium | debugging             | oracle_verify=24.0s
+write-compressor               # hard   | software-engineering  | oracle_verify=30.8s
+
+# --- Security & Forensics (4) ---
+fix-code-vulnerability         # hard   | security              | oracle_verify=5.1s
+openssl-selfsigned-cert        # medium | security              | oracle_verify=21.3s
+password-recovery              # hard   | security              | oracle_verify=34.2s
+sanitize-git-repo              # medium | security              | oracle_verify=24.9s
+
+# --- Data Processing & Querying (4) ---
+log-summary-date-ranges        # medium | data-processing       | oracle_verify=17.9s
+multi-source-data-merger       # medium | data-processing       | oracle_verify=33.2s
+regex-log                      # medium | data-processing       | oracle_verify=34.3s
+sparql-university              # hard   | data-querying         | oracle_verify=44.9s
+
+# --- System Administration & Networking (2) ---
+configure-git-webserver        # hard   | system-administration | oracle_verify=30.4s
+nginx-request-logging          # medium | system-administration | oracle_verify=14.6s
+
+# --- File Operations & Scheduling (2) ---
+db-wal-recovery                # medium | file-operations       | oracle_verify=49.6s
+constraints-scheduling         # medium | personal-assistant    | oracle_verify=39.2s
