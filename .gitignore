@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Experiment runs & local artifacts
+runs/*
+!runs/.gitkeep
+data/tb2_official/
+
+# Secrets & local env
+.env
+.env.local
+
+# OS
+.DS_Store

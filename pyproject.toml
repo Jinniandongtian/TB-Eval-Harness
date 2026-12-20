@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tb-eval-harness"
+version = "0.1.0"
+description = "Independent Terminal-Bench evaluation harness and 4-stage trace diagnostic pipeline"
+readme = "PROJECT_SPEC.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.0,<3.0",
+    "docker>=7.0,<8.0",
+    "openai>=1.50,<3.0",
+    "typer>=0.12,<1.0",
+    "rich>=13.0,<15.0",
+    "pyyaml>=6.0,<7.0",
+    "pytest>=8.0,<10.0",
+]
+
+[project.scripts]
+tb-eval = "tb_eval.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tb_eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"

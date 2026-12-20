@@ -1,0 +1,52 @@
+"""tb-eval-harness: Independent Terminal-Bench evaluation harness."""
+
+from tb_eval.schemas import (
+    AttributionRecord,
+    CalibrationReport,
+    CommandResult,
+    FailureCategory,
+    HumanCalibrationItem,
+    LLMResponse,
+    ModelConfig,
+    OracleRunReport,
+    OracleTaskResult,
+    OutcomeRecord,
+    ParsedTraceMetrics,
+    RunComparisonReport,
+    RunConfigSnapshot,
+    RunPairwiseDiff,
+    RunSummaryMetrics,
+    SandboxConfig,
+    SingleStepCase,
+    StepRecord,
+    TaskSpec,
+    ToolCallPayload,
+    TrialTrace,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "__version__",
+    "AttributionRecord",
+    "CalibrationReport",
+    "CommandResult",
+    "FailureCategory",
+    "HumanCalibrationItem",
+    "LLMResponse",
+    "ModelConfig",
+    "OracleRunReport",
+    "OracleTaskResult",
+    "OutcomeRecord",
+    "ParsedTraceMetrics",
+    "RunComparisonReport",
+    "RunConfigSnapshot",
+    "RunPairwiseDiff",
+    "RunSummaryMetrics",
+    "SandboxConfig",
+    "SingleStepCase",
+    "StepRecord",
+    "TaskSpec",
+    "ToolCallPayload",
+    "TrialTrace",
+]

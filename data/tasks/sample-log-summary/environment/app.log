@@ -1,0 +1,7 @@
+2026-12-20T10:00:01Z INFO service started
+2026-12-20T10:00:02Z WARN cache miss for key=user:42
+2026-12-20T10:00:03Z ERROR database timeout on shard-2
+2026-12-20T10:00:04Z INFO request completed in 18ms
+2026-12-20T10:00:05Z ERROR upstream returned 502
+2026-12-20T10:00:06Z WARN retry attempt 1
+2026-12-20T10:00:07Z ERROR circuit breaker open

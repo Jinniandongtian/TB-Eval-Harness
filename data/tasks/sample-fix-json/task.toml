@@ -1,0 +1,18 @@
+version = "1.0"
+
+[metadata]
+author_name = "tb-eval-harness"
+difficulty = "easy"
+category = "file-operations"
+tags = ["json", "python", "sample"]
+
+[agent]
+timeout_sec = 120
+
+[verifier]
+timeout_sec = 60
+
+[environment]
+build_timeout_sec = 300
+cpus = 1
+memory_mb = 512

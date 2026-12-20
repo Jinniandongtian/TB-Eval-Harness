@@ -1,0 +1,80 @@
+# OpenAI-compatible model definitions and pricing (USD per 1M tokens).
+# API keys are read from environment variables (model-specific env var first,
+# then fallback to OPENAI_API_KEY / OPENAI_BASE_URL). Never commit secrets here.
+
+models:
+  deepseek-chat:
+    model_id: "deepseek-chat"
+    base_url_env: "DEEPSEEK_BASE_URL"
+    default_base_url: "https://api.deepseek.com/v1"
+    api_key_env: "DEEPSEEK_API_KEY"
+    temperature: 0.0
+    timeout_sec: 120.0
+    max_retries: 5
+    input_cost_per_1m_usd: 0.27
+    output_cost_per_1m_usd: 1.10
+
+  deepseek-flash:
+    model_id: "deepseek-flash"
+    base_url_env: "DEEPSEEK_BASE_URL"
+    default_base_url: "https://api.deepseek.com/v1"
+    api_key_env: "DEEPSEEK_API_KEY"
+    temperature: 0.0
+    timeout_sec: 120.0
+    max_retries: 5
+    # Peak cache-miss rates (off-peak is 50% off; cache-hit input is $0.003-$0.006/1M)
+    input_cost_per_1m_usd: 0.30
+    output_cost_per_1m_usd: 1.20
+
+  deepseek-reasoner:
+    model_id: "deepseek-reasoner"
+    base_url_env: "DEEPSEEK_BASE_URL"
+    default_base_url: "https://api.deepseek.com/v1"
+    api_key_env: "DEEPSEEK_API_KEY"
+    temperature: 0.0
+    timeout_sec: 180.0
+    max_retries: 5
+    input_cost_per_1m_usd: 0.55
+    output_cost_per_1m_usd: 2.19
+
+  qwen2.5-coder-32b:
+    model_id: "qwen2.5-coder-32b-instruct"
+    base_url_env: "DASHSCOPE_BASE_URL"
+    default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    api_key_env: "DASHSCOPE_API_KEY"
+    temperature: 0.0
+    timeout_sec: 120.0
+    max_retries: 5
+    input_cost_per_1m_usd: 0.20
+    output_cost_per_1m_usd: 0.60
+
+  qwen-plus:
+    model_id: "qwen-plus"
+    base_url_env: "DASHSCOPE_BASE_URL"
+    default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    api_key_env: "DASHSCOPE_API_KEY"
+    temperature: 0.0
+    timeout_sec: 120.0
+    max_retries: 5
+    input_cost_per_1m_usd: 0.40
+    output_cost_per_1m_usd: 1.20
+
+  gpt-4o-mini:
+    model_id: "gpt-4o-mini"
+    base_url_env: "OPENAI_BASE_URL"
+    api_key_env: "OPENAI_API_KEY"
+    temperature: 0.0
+    timeout_sec: 120.0
+    max_retries: 5
+    input_cost_per_1m_usd: 0.15
+    output_cost_per_1m_usd: 0.60
+
+  gpt-4o:
+    model_id: "gpt-4o"
+    base_url_env: "OPENAI_BASE_URL"
+    api_key_env: "OPENAI_API_KEY"
+    temperature: 0.0
+    timeout_sec: 120.0
+    max_retries: 5
+    input_cost_per_1m_usd: 2.50
+    output_cost_per_1m_usd: 10.00

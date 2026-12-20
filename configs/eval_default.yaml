@@ -1,0 +1,20 @@
+# Default evaluation and sandbox budgets (used across Oracle & Agent runs)
+
+sandbox:
+  default_step_timeout_sec: 60
+  default_task_timeout_sec: 300
+  default_verifier_timeout_sec: 180
+  default_build_timeout_sec: 600
+  max_output_chars: 4000
+  default_memory_mb: 2048
+  default_cpus: 1.0
+  network_mode: "bridge"
+  pids_limit: 256
+  image_prefix: "tb-eval"
+  prefer_prebuilt_image: false
+
+evaluation:
+  max_steps: 30
+  concurrency: 2
+  num_trials: 1
+  seed: 42
