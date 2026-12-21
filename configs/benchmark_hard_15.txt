@@ -1,0 +1,24 @@
+# Terminal-Bench 2.0 High-Difficulty 15-Task Core Suite (benchmark_hard_15)
+# Combines:
+#   - 9 newly Oracle-verified frontier-hard tasks (benchmark_hard_extra9.txt)
+#   - 6 hardest / highest-step tasks from tb2_v1_screen (1 failed + 5 high-pressure 21-25 step tasks)
+# Composition: 13 hard + 2 medium = 15 tasks across 6 domains (all 100% Oracle PASS, sol_exit=0)
+
+# --- 9 New Frontier-Hard Tasks ---
+llm-inference-batching-scheduler   # hard   | machine-learning     | oracle_verify=17.2s
+feal-linear-cryptanalysis          # hard   | mathematics          | oracle_verify=19.2s
+polyglot-rust-c                    # hard   | software-engineering | oracle_verify=29.7s
+model-extraction-relu-logits       # hard   | mathematics          | oracle_verify=30.1s
+path-tracing-reverse               # hard   | software-engineering | oracle_verify=30.9s
+dna-assembly                       # hard   | scientific-computing | oracle_verify=31.4s
+path-tracing                       # hard   | software-engineering | oracle_verify=33.0s
+feal-differential-cryptanalysis    # hard   | mathematics          | oracle_verify=38.0s
+circuit-fibsqrt                    # hard   | software-engineering | oracle_verify=61.2s
+
+# --- 6 Hardest / Most-Taxing Tasks from tb2_v1_screen ---
+schemelike-metacircular-eval       # medium | software-engineering | v1_screen=FAIL (25 steps)
+write-compressor                   # hard   | software-engineering | v1_screen=PASS@max_steps ($0.31)
+cancel-async-tasks                 # hard   | software-engineering | v1_screen=PASS (25 steps, $0.27)
+sanitize-git-repo                  # medium | security             | v1_screen=PASS@max_steps ($0.13)
+sparql-university                  # hard   | data-querying        | v1_screen=PASS (22 steps, loop@3)
+password-recovery                  # hard   | security             | v1_screen=PASS (21 steps, $0.13)

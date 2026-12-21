@@ -1,0 +1,17 @@
+# Terminal-Bench 2.0 Additional Verified Hard Tasks (9 tasks)
+# Funnel: 24 remaining official hard tasks -> 11 lightweight CPU-only candidates -> 9 spotless fast Oracle-PASS tasks
+# Excluded during Oracle vetting:
+#   - protein-assembly: Oracle failed (solve_exit=1, 218.6s)
+#   - regex-chess: Oracle passed, but verifier runtime 431.6s (too slow for multi-trial ablations)
+#
+# All 9 tasks passed Oracle with sol_exit=0 and verify_time <= 61.2s (images pre-cached locally).
+
+llm-inference-batching-scheduler   # hard | machine-learning     | oracle_verify=17.2s
+feal-linear-cryptanalysis          # hard | mathematics          | oracle_verify=19.2s
+polyglot-rust-c                    # hard | software-engineering | oracle_verify=29.7s
+model-extraction-relu-logits       # hard | mathematics          | oracle_verify=30.1s
+path-tracing-reverse               # hard | software-engineering | oracle_verify=30.9s
+dna-assembly                       # hard | scientific-computing | oracle_verify=31.4s
+path-tracing                       # hard | software-engineering | oracle_verify=33.0s
+feal-differential-cryptanalysis    # hard | mathematics          | oracle_verify=38.0s
+circuit-fibsqrt                    # hard | software-engineering | oracle_verify=61.2s
