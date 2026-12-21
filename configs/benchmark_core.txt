@@ -1,0 +1,24 @@
+# Terminal-Bench 2.0 High-Discrimination 10-Task Core Suite (benchmark_core)
+# Selected from 28 Oracle-verified & v1-screened tasks (tb2_v1_screen + tb2_v1_hard9)
+# Selection criteria:
+#   - 100% Oracle PASS (sol_exit=0, fast verification, images cached locally)
+#   - Target v1 screening pass rate: 50.0% (5 FAIL + 5 high-pressure borderline PASS)
+#   - Excludes ultra-long wall-time outliers (e.g., circuit-fibsqrt ~586s/trial)
+#   - Covers 6 domains (8 hard + 2 medium) with rich budget/loop/protocol failure modes
+#
+# Use for formal multi-trial baseline (tb2_v1_baseline, --trials 3 => 30 trials)
+# and Milestone 4 scaffold ablations (v1 -> v2 -> v3).
+
+# --- 5 Confirmed v1 Failures (all hit max_steps=25 without writing deliverable) ---
+dna-assembly                       # hard   | scientific-computing | screen=FAIL (25 steps, $0.22)
+llm-inference-batching-scheduler   # hard   | machine-learning     | screen=FAIL (25 steps, $0.22)
+path-tracing                       # hard   | software-engineering | screen=FAIL (25 steps, $0.15)
+path-tracing-reverse               # hard   | software-engineering | screen=FAIL (25 steps, loop@9, $0.24)
+schemelike-metacircular-eval       # medium | software-engineering | screen=FAIL (25 steps, $0.13)
+
+# --- 5 High-Pressure Borderline Passes (22-25 steps, max_steps/loop/protocol risk) ---
+model-extraction-relu-logits       # hard   | mathematics          | screen=PASS (25 steps, parse_err@25, $0.34)
+write-compressor                   # hard   | software-engineering | screen=PASS (25 steps, max_steps, $0.31)
+cancel-async-tasks                 # hard   | software-engineering | screen=PASS (25 steps, parse_err, $0.27)
+sanitize-git-repo                  # medium | security             | screen=PASS (25 steps, max_steps, $0.13)
+sparql-university                  # hard   | data-querying        | screen=PASS (22 steps, loop@3, $0.10)
