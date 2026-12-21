@@ -165,16 +165,35 @@ def evaluate_calibration(
     calibration_path: str | Path,
     *,
     runs_dir: Optional[str | Path] = None,
+    attributions_path: Optional[str | Path] = None,
 ) -> CalibrationReport:
     """Compare human annotations against LLM judge predictions and return calibration metrics.
 
-    Supports blind-exported files automatically by joining back to `runs/<run_id>/attributions.jsonl`
-    when `runs_dir` is supplied.
+    Supports both:
+    - explicit `attributions_path` (takes precedence so one human-annotated file can be scored
+      against multiple judge attribution files, e.g., `all_at_once` vs `binary_search`), and
+    - blind-exported files automatically joined back to `runs/<run_id>/attributions.jsonl`
+      when `runs_dir` is supplied.
     """
     items = load_calibration_items(calibration_path)
     attr_cache: Dict[str, Dict[Tuple[str, int], AttributionRecord]] = {}
 
+    explicit_by_full_key: Dict[Tuple[str, str, int], AttributionRecord] = {}
+    explicit_by_task_key: Dict[Tuple[str, int], AttributionRecord] = {}
+    if attributions_path is not None:
+        explicit_file = Path(attributions_path).expanduser().resolve()
+        if not explicit_file.is_file():
+            raise FileNotFoundError(f"Attributions file not found: {explicit_file}")
+        explicit_records = load_attributions(explicit_file)
+        for rec in explicit_records:
+            explicit_by_full_key[(rec.run_id, rec.task_id, rec.trial_idx)] = rec
+            explicit_by_task_key[(rec.task_id, rec.trial_idx)] = rec
+
     def _lookup_attribution(run_id: str, task_id: str, trial_idx: int) -> Optional[AttributionRecord]:
+        if attributions_path is not None:
+            return explicit_by_full_key.get((run_id, task_id, trial_idx)) or explicit_by_task_key.get(
+                (task_id, trial_idx)
+            )
         if runs_dir is None:
             return None
         if run_id not in attr_cache:
@@ -192,28 +211,43 @@ def evaluate_calibration(
     step_within_1 = 0
     disagreements: List[Dict[str, Any]] = []
 
+    matched_attrs: List[AttributionRecord] = []
+
     for item in items:
         if item.human_category is None or not item.human_category.strip():
             continue
 
         human_cat = item.human_category.strip()
-        judge_cat = item.judge_category.strip() if item.judge_category else None
-        judge_step = item.judge_decisive_step
-        judge_rc = item.judge_root_cause
+        attr = _lookup_attribution(item.run_id, item.task_id, item.trial_idx)
 
-        if judge_cat is None:
-            attr = _lookup_attribution(item.run_id, item.task_id, item.trial_idx)
+        if attributions_path is not None:
             if attr is None:
                 raise ValueError(
-                    f"Item '{item.item_id}' has no inline judge_category (blinded export) "
-                    "and could not be resolved from attributions.jsonl. Pass --runs-dir pointing "
-                    "to the analyzed run directory."
+                    f"Item '{item.item_id}' could not be matched in attributions file '{attributions_path}'."
                 )
             judge_cat = attr.final_category.value if attr.final_category else "passed"
-            if judge_step is None:
-                judge_step = attr.decisive_error_step
-            if judge_rc is None:
-                judge_rc = attr.root_cause_summary
+            judge_step = attr.decisive_error_step
+            judge_rc = attr.root_cause_summary
+        else:
+            judge_cat = item.judge_category.strip() if item.judge_category else None
+            judge_step = item.judge_decisive_step
+            judge_rc = item.judge_root_cause
+
+            if judge_cat is None:
+                if attr is None:
+                    raise ValueError(
+                        f"Item '{item.item_id}' has no inline judge_category (blinded export) "
+                        "and could not be resolved from attributions.jsonl. Pass --attributions "
+                        "or --runs-dir pointing to the analyzed run directory."
+                    )
+                judge_cat = attr.final_category.value if attr.final_category else "passed"
+                if judge_step is None:
+                    judge_step = attr.decisive_error_step
+                if judge_rc is None:
+                    judge_rc = attr.root_cause_summary
+
+        if attr is not None:
+            matched_attrs.append(attr)
 
         human_cats.append(human_cat)
         judge_cats.append(judge_cat)
@@ -258,6 +292,20 @@ def evaluate_calibration(
         for h_label, j_map in sorted(confusion.items())
     }
 
+    avg_judge_cost: Optional[float] = None
+    avg_judge_tokens: Optional[float] = None
+    avg_bs_rounds: Optional[float] = None
+    avg_judge_latency: Optional[float] = None
+    if matched_attrs:
+        n_attr = len(matched_attrs)
+        avg_judge_cost = round(sum(a.judge_cost_usd for a in matched_attrs) / n_attr, 6)
+        avg_judge_tokens = round(
+            sum(a.judge_prompt_tokens + a.judge_completion_tokens for a in matched_attrs) / n_attr,
+            2,
+        )
+        avg_bs_rounds = round(sum(a.binary_search_rounds for a in matched_attrs) / n_attr, 3)
+        avg_judge_latency = round(sum(a.judge_latency_ms for a in matched_attrs) / n_attr, 2)
+
     return CalibrationReport(
         total_items=len(items),
         annotated_items=annotated_count,
@@ -267,5 +315,9 @@ def evaluate_calibration(
         step_annotated_items=step_total,
         step_exact_accuracy=round(step_exact / step_total, 6) if step_total > 0 else None,
         step_within_1_accuracy=round(step_within_1 / step_total, 6) if step_total > 0 else None,
+        avg_judge_cost_usd=avg_judge_cost,
+        avg_judge_tokens=avg_judge_tokens,
+        avg_binary_search_rounds=avg_bs_rounds,
+        avg_judge_latency_ms=avg_judge_latency,
         disagreements=disagreements,
     )

@@ -45,6 +45,7 @@ class StepRecord(BaseModel):
     exit_code: Optional[int] = None
     parse_error: Optional[str] = None
     prompt_tokens: int = Field(default=0, ge=0)
+    cached_prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
     latency_ms: float = Field(default=0.0, ge=0.0)
 
@@ -103,6 +104,54 @@ class SingleStepCase(BaseModel):
     forbidden_tools: List[str] = Field(default_factory=list)
     expected_constraint: str
 
+    # Optional enrichment metadata for deterministic regression checking
+    source_trial_idx: int = Field(default=0, ge=0)
+    allowed_tools: List[str] = Field(default_factory=list)
+    reference_command: Optional[str] = None
+    source_parse_error: Optional[str] = None
+    notes: str = ""
+
+
+class SingleStepEvalResult(BaseModel):
+    """Result of running a single container-free regression case against an agent."""
+
+    case_id: str
+    source_task_id: str
+    error_category: str
+    expected_constraint: str
+    passed: bool
+    infra_error: bool = False
+    failure_reason: Optional[str] = None
+    predicted_tool: str = ""
+    predicted_args: Dict[str, Any] = Field(default_factory=dict)
+    parse_error: Optional[str] = None
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    estimated_cost_usd: float = Field(default=0.0, ge=0.0)
+
+
+class SingleStepEvalReport(BaseModel):
+    """Aggregate report for a container-free `tb-eval single-step run` execution."""
+
+    dataset_path: str
+    agent_name: str
+    scaffold_version: str
+    model_name: str
+    prompt_hash: str
+    total_cases: int = Field(ge=0)
+    passed_cases: int = Field(ge=0)
+    infra_error_cases: int = Field(default=0, ge=0)
+    pass_rate: float = Field(ge=0.0, le=1.0)
+    effective_pass_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+    by_constraint: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    total_prompt_tokens: int = Field(default=0, ge=0)
+    total_completion_tokens: int = Field(default=0, ge=0)
+    total_cost_usd: float = Field(default=0.0, ge=0.0)
+    total_wall_time_s: float = Field(default=0.0, ge=0.0)
+    avg_latency_ms: float = Field(default=0.0, ge=0.0)
+    results: List[SingleStepEvalResult] = Field(default_factory=list)
+
 
 class SandboxConfig(BaseModel):
     """Runtime limits and Docker configuration for isolated task execution."""
@@ -133,6 +182,7 @@ class ModelConfig(BaseModel):
     timeout_sec: float = Field(default=120.0, gt=0.0)
     max_retries: int = Field(default=5, ge=0)
     input_cost_per_1m_usd: float = Field(default=0.0, ge=0.0)
+    cached_input_cost_per_1m_usd: Optional[float] = Field(default=None, ge=0.0)
     output_cost_per_1m_usd: float = Field(default=0.0, ge=0.0)
 
 
@@ -151,6 +201,7 @@ class LLMResponse(BaseModel):
     reasoning_content: Optional[str] = None
     tool_calls: List[ToolCallPayload] = Field(default_factory=list)
     prompt_tokens: int = Field(default=0, ge=0)
+    cached_prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
     latency_ms: float = Field(default=0.0, ge=0.0)
     estimated_cost_usd: float = Field(default=0.0, ge=0.0)
@@ -294,6 +345,7 @@ class AttributionRecord(BaseModel):
     judge_prompt_tokens: int = Field(default=0, ge=0)
     judge_completion_tokens: int = Field(default=0, ge=0)
     judge_cost_usd: float = Field(default=0.0, ge=0.0)
+    judge_latency_ms: float = Field(default=0.0, ge=0.0)
     binary_search_rounds: int = Field(default=0, ge=0)
 
 
@@ -330,6 +382,10 @@ class CalibrationReport(BaseModel):
     step_annotated_items: int = Field(default=0, ge=0)
     step_exact_accuracy: Optional[float] = None
     step_within_1_accuracy: Optional[float] = None
+    avg_judge_cost_usd: Optional[float] = None
+    avg_judge_tokens: Optional[float] = None
+    avg_binary_search_rounds: Optional[float] = None
+    avg_judge_latency_ms: Optional[float] = None
     disagreements: List[Dict[str, Any]] = Field(default_factory=list)
 
 

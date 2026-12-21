@@ -16,6 +16,8 @@ from rich.panel import Panel
 from rich.table import Table
 
 from tb_eval import __version__
+from tb_eval.agents.adapters.mini_swe_agent import MiniSweAgentAdapter
+from tb_eval.agents.base import BaseExternalAgent, BaseStepAgent
 from tb_eval.agents.llm_client import (
     LLMClientError,
     OpenAICompatibleClient,
@@ -28,6 +30,11 @@ from tb_eval.pipeline.attributor import AttributionMode, attribute_run
 from tb_eval.pipeline.calibration import evaluate_calibration, export_calibration_set
 from tb_eval.pipeline.parser import parse_run
 from tb_eval.pipeline.reporter import compare_runs, generate_run_report
+from tb_eval.pipeline.single_step import (
+    export_single_step_set,
+    load_single_step_cases,
+    run_single_step_eval,
+)
 from tb_eval.sandbox.docker_runner import DockerSandboxRunner, SandboxError
 from tb_eval.sandbox.verifier import DeterministicContainerVerifier
 from tb_eval.schemas import (
@@ -48,7 +55,13 @@ calibrate_app = typer.Typer(
     help="Export human calibration sets and compute LLM-judge agreement / Cohen's kappa.",
     no_args_is_help=True,
 )
+single_step_app = typer.Typer(
+    name="single-step",
+    help="Export Single-Step regression datasets from traces and run container-free fast evals.",
+    no_args_is_help=True,
+)
 app.add_typer(calibrate_app, name="calibrate")
+app.add_typer(single_step_app, name="single-step")
 console = Console()
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -436,10 +449,20 @@ def run_cmd(
         "--category",
         help="Optional category filter (repeatable).",
     ),
+    agent_type: str = typer.Option(
+        "whitebox_bash",
+        "--agent",
+        help="Agent implementation to evaluate: 'whitebox_bash' or 'mini-swe-agent'.",
+    ),
     scaffold: str = typer.Option(
         "v1",
         "--scaffold",
-        help="Whitebox agent scaffold version (Milestone 2 supports 'v1').",
+        help="Whitebox agent scaffold version (used when --agent whitebox_bash).",
+    ),
+    miniswe_backend: str = typer.Option(
+        "protocol",
+        "--miniswe-backend",
+        help="Backend for --agent mini-swe-agent: 'protocol' (built-in), 'native', or 'auto'.",
     ),
     trials: int = typer.Option(
         1,
@@ -539,8 +562,24 @@ def run_cmd(
     )
     llm_client = OpenAICompatibleClient(model_cfg)
 
+    agent: BaseStepAgent | BaseExternalAgent
+    normalized_agent_type = agent_type.strip().lower().replace("_", "-")
     try:
-        agent = WhiteboxBashAgent(llm_client=llm_client, scaffold_version=scaffold)
+        if normalized_agent_type == "whitebox-bash":
+            agent = WhiteboxBashAgent(llm_client=llm_client, scaffold_version=scaffold)
+        elif normalized_agent_type == "mini-swe-agent":
+            if miniswe_backend not in ("protocol", "native", "auto"):
+                raise ValueError(
+                    f"Unsupported --miniswe-backend '{miniswe_backend}'. Use 'protocol', 'native', or 'auto'."
+                )
+            agent = MiniSweAgentAdapter(
+                llm_client=llm_client,
+                backend=miniswe_backend,  # type: ignore[arg-type]
+            )
+        else:
+            raise ValueError(
+                f"Unsupported --agent '{agent_type}'. Supported agents: 'whitebox_bash', 'mini-swe-agent'."
+            )
     except ValueError as exc:
         console.print(f"[bold red]Agent configuration error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
@@ -559,7 +598,7 @@ def run_cmd(
         console.print(f"[bold red]Sandbox connection error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
 
-    effective_run_id = run_id or _default_run_id(scaffold, model_cfg.name)
+    effective_run_id = run_id or _default_run_id(agent.scaffold_version, model_cfg.name)
     trace_store = TraceStore(runs_dir=runs_dir, run_id=effective_run_id)
     verifier = DeterministicContainerVerifier()
     engine = EvalEngine(sandbox_runner=runner, verifier=verifier)
@@ -669,6 +708,12 @@ def analyze_cmd(
         "--skip-llm",
         help="Run strictly offline deterministic parsing + Level 1 rules with zero LLM API calls.",
     ),
+    attributions_output: Optional[Path] = typer.Option(
+        None,
+        "--attributions-output",
+        "-a",
+        help="Optional custom output path for Stage 3 attributions JSONL (avoids overwriting attributions.jsonl).",
+    ),
 ) -> None:
     """Run Stage 2 parsing, Stage 3 two-level attribution, and Stage 4-A report generation."""
     if attribution_mode not in ("all_at_once", "binary_search"):
@@ -721,12 +766,15 @@ def analyze_cmd(
         attribution_mode=mode_typed,
         llm_on_all_failures=llm_on_all_failures,
         skip_llm=skip_llm,
+        output_path=attributions_output,
     )
     console.print(
         f"[green]Stage 3 complete:[/green] attributed {len(attributions)} trace(s) -> [cyan]{attr_path}[/cyan]"
     )
 
-    summary, summary_path, report_path = generate_run_report(runs_dir=runs_dir, run_id=run_id)
+    summary, summary_path, report_path = generate_run_report(
+        runs_dir=runs_dir, run_id=run_id, attributions_path=attr_path
+    )
     console.print(
         f"[green]Stage 4-A complete:[/green] report -> [cyan]{report_path}[/cyan] "
         f"(summary -> [cyan]{summary_path}[/cyan])"
@@ -815,6 +863,12 @@ def calibrate_score_cmd(
         "--runs-dir",
         help="Runs directory used to look up judge predictions for --blind exported files.",
     ),
+    attributions: Optional[Path] = typer.Option(
+        None,
+        "--attributions",
+        "-a",
+        help="Optional explicit attributions JSONL file to score against (e.g., all_at_once vs binary_search).",
+    ),
     output: Optional[Path] = typer.Option(
         None,
         "--output",
@@ -822,9 +876,11 @@ def calibrate_score_cmd(
         help="Optional path to save CalibrationReport JSON.",
     ),
 ) -> None:
-    """Score human annotations against LLM judge outputs (Agreement, Cohen's kappa, step accuracy)."""
+    """Score human annotations against LLM judge outputs (Agreement, Cohen's kappa, step accuracy, judge cost)."""
     try:
-        report = evaluate_calibration(input_path, runs_dir=runs_dir)
+        report = evaluate_calibration(
+            input_path, runs_dir=runs_dir, attributions_path=attributions
+        )
     except (FileNotFoundError, ValueError) as exc:
         console.print(f"[bold red]Calibration error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
@@ -848,6 +904,30 @@ def calibrate_score_cmd(
         "Decisive Step ±1 Acc",
         f"{report.step_within_1_accuracy * 100:.2f}%"
         if report.step_within_1_accuracy is not None
+        else "N/A",
+    )
+    table.add_row(
+        "Avg Judge Cost / Trace",
+        f"${report.avg_judge_cost_usd:.6f}"
+        if report.avg_judge_cost_usd is not None
+        else "N/A",
+    )
+    table.add_row(
+        "Avg Judge Tokens / Trace",
+        f"{report.avg_judge_tokens:.1f}"
+        if report.avg_judge_tokens is not None
+        else "N/A",
+    )
+    table.add_row(
+        "Avg Binary Search Rounds",
+        f"{report.avg_binary_search_rounds:.2f}"
+        if report.avg_binary_search_rounds is not None
+        else "N/A",
+    )
+    table.add_row(
+        "Avg Judge Latency (ms)",
+        f"{report.avg_judge_latency_ms:.1f}"
+        if report.avg_judge_latency_ms is not None
         else "N/A",
     )
     table.add_row("Disagreements", str(len(report.disagreements)))
@@ -944,6 +1024,210 @@ def compare_cmd(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(markdown, encoding="utf-8")
         console.print(f"\nSaved comparison report to [cyan]{output}[/cyan]")
+
+
+@single_step_app.command("export")
+def single_step_export_cmd(
+    run_id: List[str] = typer.Option(
+        ...,
+        "--run-id",
+        help="Source run_id(s) under runs/<run_id> to extract regression cases from (repeatable).",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        "-o",
+        help="Destination JSONL path (e.g., data/single_step_sets/v1_regression.jsonl).",
+    ),
+    runs_dir: Path = typer.Option(Path("runs"), "--runs-dir", help="Root runs directory."),
+    constraint: Optional[List[str]] = typer.Option(
+        None,
+        "--constraint",
+        help="Optional filter on expected_constraint (e.g., valid_tool_call, avoid_loop_repeat).",
+    ),
+    max_cases: Optional[int] = typer.Option(
+        None,
+        "--max-cases",
+        min=1,
+        help="Optional cap on number of exported regression cases.",
+    ),
+) -> None:
+    """Extract container-free Single-Step regression cases from historical execution traces."""
+    for rid in run_id:
+        store = TraceStore(runs_dir=runs_dir, run_id=rid)
+        if not store.traces_path.is_file():
+            console.print(
+                f"[bold red]Error:[/bold red] Traces not found for run '{rid}' at {store.traces_path}"
+            )
+            raise typer.Exit(code=2)
+
+    cases, out_path = export_single_step_set(
+        runs_dir=runs_dir,
+        run_ids=run_id,
+        output_path=output,
+        constraints=constraint,
+        max_cases=max_cases,
+    )
+
+    counts: Dict[str, int] = {}
+    for c in cases:
+        counts[c.expected_constraint] = counts.get(c.expected_constraint, 0) + 1
+
+    table = Table(title=f"Exported Single-Step Regression Set ({len(cases)} cases)")
+    table.add_column("Constraint", style="cyan")
+    table.add_column("Cases", justify="right")
+    for cname, cnt in sorted(counts.items()):
+        table.add_row(cname, str(cnt))
+    console.print(table)
+    console.print(f"Saved Single-Step dataset to [cyan]{out_path}[/cyan]")
+
+
+@single_step_app.command("run")
+def single_step_run_cmd(
+    dataset: Path = typer.Option(
+        ...,
+        "--dataset",
+        "-d",
+        help="Path to Single-Step JSONL regression dataset.",
+    ),
+    model: str = typer.Option(
+        ...,
+        "--model",
+        "-m",
+        help="Model key from configs/models.yaml or OpenAI-compatible model ID.",
+    ),
+    scaffold: str = typer.Option(
+        "v1",
+        "--scaffold",
+        help="WhiteboxBashAgent scaffold version to test.",
+    ),
+    concurrency: int = typer.Option(
+        4,
+        "--concurrency",
+        "-j",
+        min=1,
+        help="Number of single-step LLM evaluations to run concurrently.",
+    ),
+    models_config: Optional[Path] = typer.Option(
+        Path("configs/models.yaml"),
+        "--models-config",
+        help="Path to models.yaml configuration file.",
+    ),
+    temperature: Optional[float] = typer.Option(
+        None,
+        "--temperature",
+        help="Optional temperature override.",
+    ),
+    keep_system_prompt: bool = typer.Option(
+        False,
+        "--keep-system-prompt",
+        help="Keep the original historical system prompt instead of injecting the candidate agent's prompt.",
+    ),
+    strip_reasoning: bool = typer.Option(
+        False,
+        "--strip-reasoning",
+        help="Strip historical `reasoning_content` fields (off by default for thinking-mode APIs like DeepSeek).",
+    ),
+    output: Optional[Path] = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Optional path to save SingleStepEvalReport JSON.",
+    ),
+) -> None:
+    """Run container-free Single-Step regression cases directly against a whitebox BaseStepAgent."""
+    try:
+        cases = load_single_step_cases(dataset)
+    except FileNotFoundError as exc:
+        console.print(f"[bold red]Dataset error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if not cases:
+        console.print(f"[bold yellow]No single-step cases found in {dataset}[/bold yellow]")
+        raise typer.Exit(code=2)
+
+    model_cfg = load_model_config(
+        model,
+        models_yaml_path=models_config,
+        temperature_override=temperature,
+    )
+    llm_client = OpenAICompatibleClient(model_cfg)
+    try:
+        agent = WhiteboxBashAgent(llm_client=llm_client, scaffold_version=scaffold)
+        _ = llm_client.client
+    except (ValueError, LLMClientError) as exc:
+        console.print(f"[bold red]Configuration error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    console.print(
+        Panel.fit(
+            f"Dataset: [cyan]{dataset}[/cyan] ([bold]{len(cases)}[/bold] cases, zero Docker)\n"
+            f"Candidate: [bold]{agent.name}@{agent.scaffold_version}[/bold] | "
+            f"Model: [bold]{model_cfg.name}[/bold] | concurrency={concurrency}",
+            title="tb-eval single-step run",
+        )
+    )
+
+    report = run_single_step_eval(
+        cases,
+        agent,
+        model_name=model_cfg.name,
+        dataset_path=str(dataset.resolve()),
+        concurrency=concurrency,
+        replace_system_prompt=not keep_system_prompt,
+        strip_reasoning=strip_reasoning,
+    )
+
+    table = Table(title="Single-Step Regression Results by Constraint")
+    table.add_column("Constraint", style="cyan")
+    table.add_column("Passed / Total", justify="right")
+    table.add_column("Infra Err", justify="right")
+    table.add_column("Pass Rate", justify="right")
+    table.add_column("Effective Rate", justify="right")
+    for cname, stats in sorted(report.by_constraint.items()):
+        table.add_row(
+            cname,
+            f"{stats['passed']} / {stats['total']}",
+            str(stats.get("infra_errors", 0)),
+            f"{stats['pass_rate'] * 100:.1f}%",
+            f"{stats.get('effective_pass_rate', stats['pass_rate']) * 100:.1f}%",
+        )
+    table.add_section()
+    table.add_row(
+        "[bold]OVERALL[/bold]",
+        f"[bold]{report.passed_cases} / {report.total_cases}[/bold]",
+        f"[bold]{report.infra_error_cases}[/bold]",
+        f"[bold]{report.pass_rate * 100:.1f}%[/bold]",
+        f"[bold]{report.effective_pass_rate * 100:.1f}%[/bold]",
+    )
+    console.print(table)
+    console.print(
+        f"Wall time: [bold]{report.total_wall_time_s:.2f}s[/bold] "
+        f"(avg latency {report.avg_latency_ms:.0f}ms) | "
+        f"Tokens: {report.total_prompt_tokens:,}P / {report.total_completion_tokens:,}C | "
+        f"Est. cost: [bold]${report.total_cost_usd:.4f}[/bold]"
+    )
+
+    failed = [r for r in report.results if not r.passed]
+    if failed:
+        f_table = Table(title=f"Failed Single-Step Cases ({len(failed)})")
+        f_table.add_column("Case ID", style="cyan")
+        f_table.add_column("Constraint")
+        f_table.add_column("Predicted Tool")
+        f_table.add_column("Reason")
+        for r in failed[:15]:
+            f_table.add_row(
+                r.case_id,
+                r.expected_constraint,
+                r.predicted_tool or "-",
+                (r.failure_reason or "")[:80],
+            )
+        console.print(f_table)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        console.print(f"Saved Single-Step report to [cyan]{output}[/cyan]")
 
 
 if __name__ == "__main__":

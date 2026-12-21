@@ -124,6 +124,12 @@ class WhiteboxBashAgent(BaseStepAgent):
 
         # Case 1: Model emitted text without calling any tool.
         if not resp.tool_calls:
+            no_tool_assistant_message: Dict[str, Any] = {
+                "role": "assistant",
+                "content": resp.content or "",
+            }
+            if resp.reasoning_content is not None:
+                no_tool_assistant_message["reasoning_content"] = resp.reasoning_content
             action = {
                 "thought": thought,
                 "tool_name": NO_TOOL_CALL_SENTINEL,
@@ -134,10 +140,7 @@ class WhiteboxBashAgent(BaseStepAgent):
                 ),
                 "tool_call_id": None,
                 "raw_tool_args": None,
-                "assistant_message": {
-                    "role": "assistant",
-                    "content": resp.content or "",
-                },
+                "assistant_message": no_tool_assistant_message,
                 "extra_tool_calls_ignored": 0,
             }
             return action, usage
@@ -160,6 +163,9 @@ class WhiteboxBashAgent(BaseStepAgent):
                 }
             ],
         }
+        # DeepSeek thinking mode requires echoing `reasoning_content` back in subsequent turns.
+        if resp.reasoning_content is not None:
+            assistant_message["reasoning_content"] = resp.reasoning_content
 
         parsed_args, parse_error = self._parse_and_validate_tool_call(
             tc.name, tc.arguments_raw

@@ -163,3 +163,69 @@ def test_blind_export_hides_judge_and_evaluate_joins_attributions(tmp_path: Path
     assert report.step_within_1_accuracy == pytest.approx(0.75)  # t1, t2, t3
     disagreed_tasks = {d["task_id"] for d in report.disagreements}
     assert disagreed_tasks == {"t3", "t4"}
+
+
+def test_evaluate_calibration_explicit_attributions_and_judge_overhead(tmp_path: Path) -> None:
+    runs_dir = tmp_path / "runs"
+    _seed_run_for_calibration(runs_dir, "run_cmp")
+
+    # Export blind calibration file and annotate t1..t4
+    blind_path = tmp_path / "human_annotated.jsonl"
+    export_calibration_set(runs_dir, "run_cmp", blind_path, blind=True)
+    human_labels = {
+        "t1": ("misunderstood_spec", 2),
+        "t2": ("wrong_diagnosis", 6),
+        "t3": ("misunderstood_spec", 4),
+        "t4": ("wrong_diagnosis", 6),
+    }
+    loaded = load_calibration_items(blind_path)
+    blind_path.write_text(
+        "\n".join(
+            item.model_copy(
+                update={
+                    "human_category": human_labels[item.task_id][0],
+                    "human_decisive_step": human_labels[item.task_id][1],
+                }
+            ).model_dump_json()
+            for item in loaded
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Save a separate binary_search attributions file with perfect localization & higher cost/rounds
+    bs_attrs = [
+        AttributionRecord(
+            run_id="run_cmp",
+            task_id=tid,
+            trial_idx=0,
+            resolved=False,
+            attribution_level="llm",
+            attribution_mode="binary_search",
+            final_category=FailureCategory(cat),
+            decisive_error_step=step,
+            root_cause_summary=f"BS summary for {tid}",
+            process_score=0.75,
+            judge_model="mock-judge",
+            judge_prompt_tokens=800,
+            judge_completion_tokens=200,
+            judge_cost_usd=0.004,
+            judge_latency_ms=120.0,
+            binary_search_rounds=3,
+        )
+        for tid, (cat, step) in human_labels.items()
+    ]
+    bs_path = runs_dir / "run_cmp" / "attributions_binary_search.jsonl"
+    save_attributions(bs_attrs, bs_path)
+
+    # Score the exact same human file against the explicit binary_search file
+    report_bs = evaluate_calibration(blind_path, attributions_path=bs_path)
+    assert report_bs.exact_category_agreement == pytest.approx(1.0)
+    assert report_bs.cohens_kappa == pytest.approx(1.0)
+    assert report_bs.step_exact_accuracy == pytest.approx(1.0)
+    assert report_bs.step_within_1_accuracy == pytest.approx(1.0)
+    assert report_bs.avg_judge_cost_usd == pytest.approx(0.004)
+    assert report_bs.avg_judge_tokens == pytest.approx(1000.0)
+    assert report_bs.avg_binary_search_rounds == pytest.approx(3.0)
+    assert report_bs.avg_judge_latency_ms == pytest.approx(120.0)
+

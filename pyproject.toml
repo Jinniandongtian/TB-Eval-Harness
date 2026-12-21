@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "tb-eval-harness"
 version = "0.1.0"
 description = "Independent Terminal-Bench evaluation harness and 4-stage trace diagnostic pipeline"
-readme = "PROJECT_SPEC.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.0,<3.0",

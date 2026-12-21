@@ -99,6 +99,11 @@ def load_model_config(
         timeout_sec=float(entry.get("timeout_sec", 120.0)),
         max_retries=int(entry.get("max_retries", 5)),
         input_cost_per_1m_usd=float(entry.get("input_cost_per_1m_usd", 0.0)),
+        cached_input_cost_per_1m_usd=(
+            float(entry["cached_input_cost_per_1m_usd"])
+            if entry.get("cached_input_cost_per_1m_usd") is not None
+            else None
+        ),
         output_cost_per_1m_usd=float(entry.get("output_cost_per_1m_usd", 0.0)),
     )
 
@@ -165,9 +170,25 @@ class OpenAICompatibleClient:
             f"Set environment variable {' or '.join(candidates)}."
         )
 
-    def compute_cost_usd(self, prompt_tokens: int, completion_tokens: int) -> float:
-        """Compute estimated USD cost from configured per-1M token pricing."""
-        input_cost = (prompt_tokens / 1_000_000.0) * self.config.input_cost_per_1m_usd
+    def compute_cost_usd(
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        *,
+        cached_prompt_tokens: int = 0,
+    ) -> float:
+        """Compute estimated USD cost from configured per-1M token pricing (cache-aware when configured)."""
+        effective_cached = max(0, min(cached_prompt_tokens, prompt_tokens))
+        uncached_prompt = prompt_tokens - effective_cached
+        cached_rate = (
+            self.config.cached_input_cost_per_1m_usd
+            if self.config.cached_input_cost_per_1m_usd is not None
+            else self.config.input_cost_per_1m_usd
+        )
+        input_cost = (
+            (uncached_prompt / 1_000_000.0) * self.config.input_cost_per_1m_usd
+            + (effective_cached / 1_000_000.0) * cached_rate
+        )
         output_cost = (completion_tokens / 1_000_000.0) * self.config.output_cost_per_1m_usd
         return round(input_cost + output_cost, 8)
 
@@ -207,10 +228,32 @@ class OpenAICompatibleClient:
                 latency_ms = round((time.monotonic() - start) * 1000.0, 2)
                 return self._parse_response(raw_resp, latency_ms)
             except BadRequestError as exc:
+                err_lower = str(exc).lower()
                 # Some OpenAI-compatible endpoints reject `parallel_tool_calls`; drop it once cleanly.
-                if "parallel_tool_calls" in kwargs and "parallel_tool_calls" in str(exc).lower():
+                if "parallel_tool_calls" in kwargs and "parallel_tool_calls" in err_lower:
                     kwargs.pop("parallel_tool_calls", None)
                     continue
+                # DeepSeek thinking mode requires `reasoning_content` on historical assistant turns;
+                # conversely, strict OpenAI endpoints reject unknown `reasoning_content`.
+                if "reasoning_content" in err_lower:
+                    cur_msgs = kwargs.get("messages") or []
+                    if any(
+                        m.get("role") == "assistant" and "reasoning_content" not in m
+                        for m in cur_msgs
+                    ) and ("must be passed" in err_lower or "missing" in err_lower):
+                        kwargs["messages"] = [
+                            {**m, "reasoning_content": ""}
+                            if (m.get("role") == "assistant" and "reasoning_content" not in m)
+                            else m
+                            for m in cur_msgs
+                        ]
+                        continue
+                    if any("reasoning_content" in m for m in cur_msgs):
+                        kwargs["messages"] = [
+                            {k: v for k, v in m.items() if k != "reasoning_content"}
+                            for m in cur_msgs
+                        ]
+                        continue
                 raise LLMClientError(
                     f"LLM request rejected (400 BadRequest) for model '{self.config.model_id}': {exc}"
                 ) from exc
@@ -240,9 +283,15 @@ class OpenAICompatibleClient:
         choice = choices[0]
         message = getattr(choice, "message", None)
         content = getattr(message, "content", None) if message is not None else None
-        reasoning_content = (
-            getattr(message, "reasoning_content", None) if message is not None else None
-        )
+        reasoning_content: Optional[str] = None
+        if message is not None:
+            raw_reasoning = getattr(message, "reasoning_content", None)
+            if raw_reasoning is None:
+                model_extra = getattr(message, "model_extra", None)
+                if isinstance(model_extra, dict) and "reasoning_content" in model_extra:
+                    raw_reasoning = model_extra["reasoning_content"]
+            if raw_reasoning is not None:
+                reasoning_content = str(raw_reasoning)
 
         raw_tool_calls = getattr(message, "tool_calls", None) or []
         tool_calls: List[ToolCallPayload] = []
@@ -264,16 +313,46 @@ class OpenAICompatibleClient:
         usage = getattr(raw_resp, "usage", None)
         prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
         completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
-        cost = self.compute_cost_usd(prompt_tokens, completion_tokens)
+        cached_prompt_tokens = self._extract_cached_prompt_tokens(usage)
+        cost = self.compute_cost_usd(
+            prompt_tokens,
+            completion_tokens,
+            cached_prompt_tokens=cached_prompt_tokens,
+        )
 
         return LLMResponse(
             content=content,
             reasoning_content=reasoning_content,
             tool_calls=tool_calls,
             prompt_tokens=prompt_tokens,
+            cached_prompt_tokens=cached_prompt_tokens,
             completion_tokens=completion_tokens,
             latency_ms=latency_ms,
             estimated_cost_usd=cost,
             finish_reason=getattr(choice, "finish_reason", None),
             raw_model=getattr(raw_resp, "model", None),
         )
+
+    @staticmethod
+    def _extract_cached_prompt_tokens(usage: Any) -> int:
+        """Extract prompt cache hit tokens across OpenAI and DeepSeek response schemas."""
+        if usage is None:
+            return 0
+        # OpenAI standard: usage.prompt_tokens_details.cached_tokens
+        details = getattr(usage, "prompt_tokens_details", None)
+        if details is not None:
+            val = (
+                details.get("cached_tokens")
+                if isinstance(details, dict)
+                else getattr(details, "cached_tokens", None)
+            )
+            if val:
+                return int(val)
+        # DeepSeek native field: usage.prompt_cache_hit_tokens (direct or in model_extra)
+        direct = getattr(usage, "prompt_cache_hit_tokens", None)
+        if direct:
+            return int(direct)
+        extra = getattr(usage, "model_extra", None)
+        if isinstance(extra, dict) and extra.get("prompt_cache_hit_tokens"):
+            return int(extra["prompt_cache_hit_tokens"])
+        return 0

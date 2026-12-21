@@ -59,7 +59,10 @@ def compute_pass_at_k(task_outcomes: Dict[str, List[bool]]) -> Dict[int, float]:
 
 
 def build_run_summary(
-    runs_dir: str | Path, run_id: str
+    runs_dir: str | Path,
+    run_id: str,
+    *,
+    attributions_path: Optional[str | Path] = None,
 ) -> Tuple[
     RunSummaryMetrics,
     List[TrialTrace],
@@ -80,7 +83,8 @@ def build_run_summary(
         m = parsed_by_key.get((trace.task_id, trace.trial_idx)) or parse_trace(trace)
         aligned_parsed.append(m)
 
-    attributions = load_attributions(store.run_dir / "attributions.jsonl")
+    attr_file = Path(attributions_path) if attributions_path is not None else (store.run_dir / "attributions.jsonl")
+    attributions = load_attributions(attr_file)
     attr_by_key = {(a.task_id, a.trial_idx): a for a in attributions}
 
     total_trials = len(traces)
@@ -354,10 +358,15 @@ def _write_atomic(path: Path, content: str) -> Path:
 
 
 def generate_run_report(
-    runs_dir: str | Path, run_id: str
+    runs_dir: str | Path,
+    run_id: str,
+    *,
+    attributions_path: Optional[str | Path] = None,
 ) -> Tuple[RunSummaryMetrics, Path, Path]:
     """Generate and persist `runs/<run_id>/summary.json` and `runs/<run_id>/report.md`."""
-    summary, traces, parsed_list, attributions = build_run_summary(runs_dir, run_id)
+    summary, traces, parsed_list, attributions = build_run_summary(
+        runs_dir, run_id, attributions_path=attributions_path
+    )
     run_dir = Path(runs_dir).expanduser().resolve() / run_id
     summary_path = _write_atomic(
         run_dir / "summary.json", summary.model_dump_json(indent=2) + "\n"

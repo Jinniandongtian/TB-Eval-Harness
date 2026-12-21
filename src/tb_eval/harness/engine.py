@@ -5,9 +5,9 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
-from tb_eval.agents.base import BaseStepAgent
+from tb_eval.agents.base import BaseExternalAgent, BaseStepAgent
 from tb_eval.harness.trace_store import TraceStore, get_git_fingerprint, utc_now_iso
 from tb_eval.sandbox.docker_runner import DockerSandboxRunner
 from tb_eval.sandbox.verifier import BaseVerifier, DeterministicContainerVerifier
@@ -23,10 +23,11 @@ from tb_eval.schemas import (
 TerminationReason = Literal[
     "agent_finish", "max_steps", "timeout", "infra_error", "oracle_done"
 ]
+AgentLike = Union[BaseStepAgent, BaseExternalAgent]
 
 
 class EvalEngine:
-    """Executes whitebox step agents across Terminal-Bench tasks with strict isolation."""
+    """Executes whitebox step agents and external adapters across Terminal-Bench tasks with strict isolation."""
 
     def __init__(
         self,
@@ -45,7 +46,7 @@ class EvalEngine:
         self,
         *,
         tasks: Sequence[TaskSpec],
-        agent: BaseStepAgent,
+        agent: AgentLike,
         model_config: ModelConfig,
         trace_store: TraceStore,
         max_steps: int = 30,
@@ -149,12 +150,23 @@ class EvalEngine:
         task: TaskSpec,
         trial_idx: int,
         run_id: str,
-        agent: BaseStepAgent,
+        agent: AgentLike,
         model_name: str,
         max_steps: int,
         nocache: bool = False,
     ) -> TrialTrace:
-        """Execute one isolated trial of `agent` on `task` and verify final container state."""
+        """Execute one isolated trial of `agent` (whitebox or external) and verify final container state."""
+        if isinstance(agent, BaseExternalAgent):
+            return self._run_external_trial(
+                task=task,
+                trial_idx=trial_idx,
+                run_id=run_id,
+                agent=agent,
+                model_name=model_name,
+                max_steps=max_steps,
+                nocache=nocache,
+            )
+
         trial_start = time.monotonic()
         steps: List[StepRecord] = []
         messages: List[Dict[str, Any]] = [
@@ -430,6 +442,85 @@ class EvalEngine:
             messages=messages,
         )
 
+    def _run_external_trial(
+        self,
+        *,
+        task: TaskSpec,
+        trial_idx: int,
+        run_id: str,
+        agent: BaseExternalAgent,
+        model_name: str,
+        max_steps: int,
+        nocache: bool = False,
+    ) -> TrialTrace:
+        """Run a BaseExternalAgent inside an isolated SandboxSession and verify strictly post-execution."""
+        trial_start = time.monotonic()
+
+        try:
+            image_tag = self._ensure_task_image(task, nocache=nocache)
+        except Exception as exc:
+            return self._build_infra_error_trace(
+                run_id=run_id,
+                task=task,
+                trial_idx=trial_idx,
+                agent=agent,
+                model_name=model_name,
+                messages=[],
+                steps=[],
+                total_prompt_tokens=0,
+                total_completion_tokens=0,
+                total_cost_usd=0.0,
+                wall_time_s=round(time.monotonic() - trial_start, 3),
+                error_msg=f"Sandbox image build failed: {exc}",
+            )
+
+        try:
+            with self.sandbox_runner.start_session(
+                task, image_tag, enforce_isolation=True
+            ) as session:
+                ext_trace = agent.run_task(task, session, max_steps)
+                term_reason = ext_trace.outcome.termination_reason
+
+                # Harness retains sole authority over isolated post-execution verification.
+                if term_reason == "infra_error":
+                    outcome = ext_trace.outcome
+                else:
+                    outcome = self.verifier.verify(
+                        task,
+                        session,
+                        termination_reason=term_reason,
+                    )
+        except Exception as exc:
+            return self._build_infra_error_trace(
+                run_id=run_id,
+                task=task,
+                trial_idx=trial_idx,
+                agent=agent,
+                model_name=model_name,
+                messages=[],
+                steps=[],
+                total_prompt_tokens=0,
+                total_completion_tokens=0,
+                total_cost_usd=0.0,
+                wall_time_s=round(time.monotonic() - trial_start, 3),
+                error_msg=f"External agent runtime/verifier error: {exc}",
+            )
+
+        return ext_trace.model_copy(
+            update={
+                "run_id": run_id,
+                "task_id": task.task_id,
+                "trial_idx": trial_idx,
+                "agent_name": agent.name,
+                "scaffold_version": agent.scaffold_version,
+                "model_name": model_name,
+                "prompt_hash": ext_trace.prompt_hash or agent.prompt_hash,
+                "outcome": outcome,
+                "wall_time_s": round(time.monotonic() - trial_start, 3),
+                "instruction": ext_trace.instruction or task.instruction,
+            }
+        )
+
     def _ensure_task_image(self, task: TaskSpec, *, nocache: bool = False) -> str:
         with self._build_guard:
             if task.task_id in self._built_images:
@@ -451,7 +542,7 @@ class EvalEngine:
         run_id: str,
         task: TaskSpec,
         trial_idx: int,
-        agent: BaseStepAgent,
+        agent: AgentLike,
         model_name: str,
         messages: List[Dict[str, Any]],
         steps: List[StepRecord],

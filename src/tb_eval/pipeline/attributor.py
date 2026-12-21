@@ -333,6 +333,7 @@ class TwoLevelAttributor:
         *,
         mode_label: AttributionMode = "all_at_once",
         prior_tokens: Tuple[int, int, float] = (0, 0, 0.0),
+        prior_latency_ms: float = 0.0,
         binary_search_rounds: int = 0,
         focus_window: Optional[Tuple[int, int]] = None,
     ) -> AttributionRecord:
@@ -454,7 +455,7 @@ class TwoLevelAttributor:
                 "process_checks": merged_checks,
             }
 
-        validated, p_tok, c_tok, cost = self._call_judge_json(
+        validated, p_tok, c_tok, cost, latency_ms = self._call_judge_json(
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -465,6 +466,7 @@ class TwoLevelAttributor:
         total_p = prior_tokens[0] + p_tok
         total_c = prior_tokens[1] + c_tok
         total_cost = round(prior_tokens[2] + cost, 8)
+        total_latency = round(prior_latency_ms + latency_ms, 2)
         checks = validated["process_checks"]
 
         return AttributionRecord(
@@ -485,6 +487,7 @@ class TwoLevelAttributor:
             judge_prompt_tokens=total_p,
             judge_completion_tokens=total_c,
             judge_cost_usd=total_cost,
+            judge_latency_ms=total_latency,
             binary_search_rounds=binary_search_rounds,
         )
 
@@ -518,6 +521,7 @@ class TwoLevelAttributor:
         acc_prompt_tok = 0
         acc_comp_tok = 0
         acc_cost = 0.0
+        acc_latency_ms = 0.0
         rounds = 0
 
         system_prompt = (
@@ -588,7 +592,7 @@ class TwoLevelAttributor:
                 'Which half contains the earliest decisive error step? Return JSON: {"half": "first"|"second", "reason": "..."}'
             )
 
-            choice, p_tok, c_tok, cost = self._call_judge_json(
+            choice, p_tok, c_tok, cost, lat_ms = self._call_judge_json(
                 [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -598,6 +602,7 @@ class TwoLevelAttributor:
             acc_prompt_tok += p_tok
             acc_comp_tok += c_tok
             acc_cost += cost
+            acc_latency_ms += lat_ms
             rounds += 1
 
             if choice == "first":
@@ -613,6 +618,7 @@ class TwoLevelAttributor:
             det_checks,
             mode_label="binary_search",
             prior_tokens=(acc_prompt_tok, acc_comp_tok, acc_cost),
+            prior_latency_ms=acc_latency_ms,
             binary_search_rounds=rounds,
             focus_window=narrowed_window,
         )
@@ -621,13 +627,14 @@ class TwoLevelAttributor:
         self,
         messages: List[Dict[str, Any]],
         validator: Callable[[Dict[str, Any]], Any],
-    ) -> Tuple[Any, int, int, float]:
+    ) -> Tuple[Any, int, int, float, float]:
         assert self.llm_client is not None
 
         convo = list(messages)
         total_prompt = 0
         total_comp = 0
         total_cost = 0.0
+        total_latency_ms = 0.0
         last_err: Optional[Exception] = None
 
         for attempt in range(self.max_json_retries + 1):
@@ -635,12 +642,13 @@ class TwoLevelAttributor:
             total_prompt += resp.prompt_tokens
             total_comp += resp.completion_tokens
             total_cost += resp.estimated_cost_usd
+            total_latency_ms += resp.latency_ms
             raw_content = resp.content or ""
 
             try:
                 parsed_obj = _extract_json_object(raw_content)
                 validated = validator(parsed_obj)
-                return validated, total_prompt, total_comp, total_cost
+                return validated, total_prompt, total_comp, total_cost, total_latency_ms
             except (ValueError, json.JSONDecodeError) as exc:
                 last_err = exc
                 if attempt >= self.max_json_retries:
@@ -699,8 +707,9 @@ def attribute_run(
     attribution_mode: AttributionMode = "all_at_once",
     llm_on_all_failures: bool = False,
     skip_llm: bool = False,
+    output_path: Optional[str | Path] = None,
 ) -> Tuple[List[AttributionRecord], Path]:
-    """Run Stage 3 attribution across all traces in `runs/<run_id>` and persist `attributions.jsonl`."""
+    """Run Stage 3 attribution across all traces in `runs/<run_id>` and persist attributions JSONL."""
     store = TraceStore(runs_dir=runs_dir, run_id=run_id)
     traces = store.load_traces(skip_corrupted=True)
     parsed_list = load_parsed_metrics(store.run_dir / "parsed_metrics.jsonl")
@@ -718,5 +727,6 @@ def attribute_run(
         metrics = parsed_by_key.get((trace.task_id, trace.trial_idx))
         records.append(attributor.attribute(trace, metrics))
 
-    out_path = save_attributions(records, store.run_dir / "attributions.jsonl")
+    target_path = Path(output_path) if output_path is not None else (store.run_dir / "attributions.jsonl")
+    out_path = save_attributions(records, target_path)
     return records, out_path

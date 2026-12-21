@@ -420,3 +420,62 @@ def test_engine_enforces_total_task_timeout(tmp_path: Path, monkeypatch: pytest.
     assert docker_client.containers_created[0].tests_injected is True
     assert docker_client.containers_created[0].removed is True
 
+
+def test_engine_replays_reasoning_content_in_multi_turn_tool_loop(tmp_path: Path) -> None:
+    task = _create_sample_task(tmp_path / "tasks", "task-reasoning")
+    docker_client = ScriptedDockerClient(lambda: ScriptedContainer(reward_value="1\n"))
+    sandbox_runner = DockerSandboxRunner(docker_client=docker_client)
+
+    llm = ScriptedLLMClient(
+        [
+            LLMResponse(
+                content="",
+                reasoning_content="Step 1 thinking before bash",
+                tool_calls=[
+                    ToolCallPayload(
+                        id="c1",
+                        name="execute_bash",
+                        arguments_raw='{"command": "ls -la /app"}',
+                    )
+                ],
+            ),
+            LLMResponse(
+                content="",
+                reasoning_content="Step 2 thinking before finish",
+                tool_calls=[
+                    ToolCallPayload(
+                        id="c2",
+                        name="finish",
+                        arguments_raw='{"summary": "completed"}',
+                    )
+                ],
+            ),
+        ]
+    )
+    agent = WhiteboxBashAgent(llm_client=llm, scaffold_version="v1")  # type: ignore[arg-type]
+    trace_store = TraceStore(runs_dir=tmp_path / "runs", run_id="run_reasoning")
+    engine = EvalEngine(sandbox_runner=sandbox_runner)
+
+    traces = engine.run(
+        tasks=[task],
+        agent=agent,
+        model_config=ModelConfig(name="deepseek-flash", model_id="deepseek-flash"),
+        trace_store=trace_store,
+        max_steps=5,
+    )
+
+    assert len(traces) == 1
+    assert traces[0].outcome.resolved is True
+    # Verify step 2 API request received step 1's assistant message with reasoning_content intact
+    step2_messages = llm.calls[1]
+    asst_msgs = [m for m in step2_messages if m.get("role") == "assistant"]
+    assert len(asst_msgs) == 1
+    assert asst_msgs[0]["reasoning_content"] == "Step 1 thinking before bash"
+    # Saved trace messages also preserve reasoning_content for Single-Step replay
+    saved_asst = [m for m in traces[0].messages if m.get("role") == "assistant"]
+    assert [m["reasoning_content"] for m in saved_asst] == [
+        "Step 1 thinking before bash",
+        "Step 2 thinking before finish",
+    ]
+
+

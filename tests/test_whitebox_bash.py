@@ -161,3 +161,45 @@ def test_act_trims_multiple_tool_calls_to_single_step() -> None:
     assert action["extra_tool_calls_ignored"] == 1
     assert len(action["assistant_message"]["tool_calls"]) == 1
     assert action["assistant_message"]["tool_calls"][0]["id"] == "call_1"
+    assert "reasoning_content" not in action["assistant_message"]
+
+
+def test_act_preserves_reasoning_content_on_assistant_message() -> None:
+    # Tool-call response with thinking-mode reasoning_content
+    tool_resp = LLMResponse(
+        content="",
+        reasoning_content="Let's inspect the repo first.",
+        tool_calls=[
+            ToolCallPayload(
+                id="call_r1",
+                name="execute_bash",
+                arguments_raw='{"command": "ls -la /app"}',
+            )
+        ],
+    )
+    action, _ = _make_agent(tool_resp).act([], WHITEBOX_BASH_TOOLS)
+    assert action["assistant_message"]["reasoning_content"] == "Let's inspect the repo first."
+
+    # Empty-string reasoning_content must still be preserved as key
+    empty_reasoning_resp = LLMResponse(
+        content="",
+        reasoning_content="",
+        tool_calls=[
+            ToolCallPayload(
+                id="call_r2",
+                name="finish",
+                arguments_raw='{"summary": "done"}',
+            )
+        ],
+    )
+    action_empty, _ = _make_agent(empty_reasoning_resp).act([], WHITEBOX_BASH_TOOLS)
+    assert action_empty["assistant_message"]["reasoning_content"] == ""
+
+    # No-tool-call response with reasoning_content also preserves it
+    text_resp = LLMResponse(
+        content="Thinking out loud",
+        reasoning_content="Internal monologue",
+    )
+    action_text, _ = _make_agent(text_resp).act([], WHITEBOX_BASH_TOOLS)
+    assert action_text["assistant_message"]["reasoning_content"] == "Internal monologue"
+

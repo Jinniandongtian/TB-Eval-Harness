@@ -166,6 +166,7 @@ def test_level2_all_at_once_with_json_retry_and_boolean_rubric() -> None:
     assert rec.judge_prompt_tokens == 400
     assert rec.judge_completion_tokens == 120
     assert rec.judge_cost_usd == pytest.approx(0.002)
+    assert rec.judge_latency_ms == pytest.approx(50.0)
 
 
 def test_level2_binary_search_converges_on_long_trajectory() -> None:
@@ -235,6 +236,7 @@ def test_level2_binary_search_converges_on_long_trajectory() -> None:
     # 3 bisection calls + 1 final classification call = 4 calls
     assert len(mock_llm.prompts) == 4
     assert rec.judge_cost_usd == pytest.approx(0.004)
+    assert rec.judge_latency_ms == pytest.approx(100.0)
     # Verify narrowed focus window [9, 9] was passed into final classification prompt
     assert "[9, 9]" in mock_llm.prompts[-1][1]["content"]
 

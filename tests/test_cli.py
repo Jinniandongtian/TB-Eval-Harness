@@ -293,6 +293,40 @@ def test_cli_analyze_calibrate_and_compare_offline_workflow(tmp_path: Path) -> N
     )
     assert res_score.exit_code == 0, res_score.output
     assert "100.00%" in res_score.output
+    assert "Avg Judge Cost / Trace" in res_score.output
+    assert "Avg Binary Search Rounds" in res_score.output
+
+    # 2b. `tb-eval analyze --attributions-output` & `tb-eval calibrate score --attributions`
+    custom_attr = runs_dir / "r1" / "attributions_alt.jsonl"
+    res_an_alt = runner.invoke(
+        app,
+        [
+            "analyze",
+            "--run-id",
+            "r1",
+            "--runs-dir",
+            str(runs_dir),
+            "--skip-llm",
+            "--attributions-output",
+            str(custom_attr),
+        ],
+    )
+    assert res_an_alt.exit_code == 0, res_an_alt.output
+    assert custom_attr.is_file()
+
+    res_score_alt = runner.invoke(
+        app,
+        [
+            "calibrate",
+            "score",
+            "--input",
+            str(cal_file),
+            "--attributions",
+            str(custom_attr),
+        ],
+    )
+    assert res_score_alt.exit_code == 0, res_score_alt.output
+    assert "100.00%" in res_score_alt.output
 
     # 3. `tb-eval compare --run-id r1 --run-id r2`
     cmp_md = tmp_path / "compare.md"
@@ -351,5 +385,149 @@ def test_cli_oracle_supports_tasks_file(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "1/1 passed (100.0%)" in result.output
+
+
+def test_cli_single_step_export_and_run(tmp_path: Path) -> None:
+    from tb_eval.agents.whitebox_bash import NO_TOOL_CALL_SENTINEL
+    from tb_eval.harness.trace_store import TraceStore
+    from tb_eval.schemas import LLMResponse, StepRecord, ToolCallPayload, TrialTrace
+
+    runs_dir = tmp_path / "runs"
+    store = TraceStore(runs_dir=runs_dir, run_id="r_ss_cli")
+    store.append_trace(
+        TrialTrace(
+            run_id="r_ss_cli",
+            task_id="demo-task",
+            trial_idx=0,
+            agent_name="whitebox_bash",
+            scaffold_version="v1",
+            model_name="mock",
+            prompt_hash="h",
+            instruction="Do task",
+            outcome=OutcomeRecord(
+                resolved=True,
+                verifier_exit_code=0,
+                verifier_stdout="ok",
+                termination_reason="agent_finish",
+            ),
+            steps=[
+                StepRecord(
+                    step_idx=1,
+                    tool_name=NO_TOOL_CALL_SENTINEL,
+                    tool_args={},
+                    observation="Error: no tool",
+                    parse_error="Model returned a response without calling any tool.",
+                )
+            ],
+            messages=[
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "Do task"},
+                {"role": "assistant", "content": "done"},
+                {"role": "user", "content": "Error: no tool"},
+            ],
+        )
+    )
+
+    ss_jsonl = tmp_path / "ss_set.jsonl"
+    res_exp = runner.invoke(
+        app,
+        [
+            "single-step",
+            "export",
+            "--run-id",
+            "r_ss_cli",
+            "--runs-dir",
+            str(runs_dir),
+            "--output",
+            str(ss_jsonl),
+        ],
+    )
+    assert res_exp.exit_code == 0, res_exp.output
+    assert ss_jsonl.is_file()
+
+    out_report = tmp_path / "ss_report.json"
+
+    def fake_chat_completion(self: Any, _messages: Any, **_kwargs: Any) -> LLMResponse:
+        return LLMResponse(
+            tool_calls=[ToolCallPayload(id="c1", name="finish", arguments_raw='{"summary": "done"}')],
+            prompt_tokens=80,
+            completion_tokens=15,
+            latency_ms=12.0,
+            estimated_cost_usd=0.0001,
+        )
+
+    with (
+        patch(
+            "tb_eval.cli.OpenAICompatibleClient.client",
+            new_callable=lambda: property(lambda _self: MagicMock()),
+        ),
+        patch(
+            "tb_eval.agents.llm_client.OpenAICompatibleClient.chat_completion",
+            new=fake_chat_completion,
+        ),
+    ):
+        res_run = runner.invoke(
+            app,
+            [
+                "single-step",
+                "run",
+                "--dataset",
+                str(ss_jsonl),
+                "--model",
+                "deepseek-flash",
+                "--scaffold",
+                "v1",
+                "--concurrency",
+                "1",
+                "--output",
+                str(out_report),
+            ],
+        )
+
+    assert res_run.exit_code == 0, res_run.output
+    assert "100.0%" in res_run.output
+    assert out_report.is_file()
+
+
+def test_cli_run_accepts_external_mini_swe_agent(tmp_path: Path) -> None:
+    from tb_eval.agents.adapters.mini_swe_agent import MiniSweAgentAdapter
+    from tb_eval.schemas import TrialTrace
+
+    captured_agent_types: list[type] = []
+
+    def fake_engine_run(self: Any, **kwargs: Any) -> list[TrialTrace]:
+        captured_agent_types.append(type(kwargs["agent"]))
+        return []
+
+    with (
+        patch(
+            "tb_eval.cli.OpenAICompatibleClient.client",
+            new_callable=lambda: property(lambda _self: MagicMock()),
+        ),
+        patch(
+            "tb_eval.cli.DockerSandboxRunner.client",
+            new_callable=lambda: property(lambda _self: MagicMock()),
+        ),
+        patch("tb_eval.cli.EvalEngine.run", new=fake_engine_run),
+    ):
+        res = runner.invoke(
+            app,
+            [
+                "run",
+                "--tasks-dir",
+                str(_repo_sample_tasks_dir()),
+                "--model",
+                "deepseek-flash",
+                "--agent",
+                "mini-swe-agent",
+                "--run-id",
+                "cli_mini_smoke",
+                "--runs-dir",
+                str(tmp_path / "runs"),
+            ],
+        )
+
+    assert res.exit_code == 0, res.output
+    assert captured_agent_types == [MiniSweAgentAdapter]
 
 

@@ -178,3 +178,126 @@ def test_drops_parallel_tool_calls_param_if_provider_rejects_it() -> None:
     assert fake_sdk.chat.completions.create.call_count == 2
     second_call_kwargs = fake_sdk.chat.completions.create.call_args_list[1].kwargs
     assert "parallel_tool_calls" not in second_call_kwargs
+
+
+def test_cached_prompt_tokens_and_cache_aware_cost_accounting() -> None:
+    # OpenAI format: prompt_tokens_details.cached_tokens
+    msg = SimpleNamespace(content="ok", tool_calls=[], reasoning_content=None)
+    choice = SimpleNamespace(message=msg, finish_reason="stop")
+    usage_openai = SimpleNamespace(
+        prompt_tokens=10_000,
+        completion_tokens=1_000,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=8_000),
+    )
+    fake_sdk = MagicMock()
+    fake_sdk.chat.completions.create.return_value = SimpleNamespace(
+        choices=[choice], usage=usage_openai, model="deepseek-flash"
+    )
+    cfg = ModelConfig(
+        name="deepseek-flash",
+        model_id="deepseek-flash",
+        input_cost_per_1m_usd=0.30,
+        cached_input_cost_per_1m_usd=0.006,
+        output_cost_per_1m_usd=1.20,
+    )
+    client = OpenAICompatibleClient(cfg, openai_client=fake_sdk)
+    resp = client.chat_completion([{"role": "user", "content": "hi"}])
+    assert resp.cached_prompt_tokens == 8_000
+    # uncached 2000 * 0.30/1e6 + cached 8000 * 0.006/1e6 + output 1000 * 1.20/1e6
+    expected_cost = (2_000 * 0.30 + 8_000 * 0.006 + 1_000 * 1.20) / 1_000_000.0
+    assert resp.estimated_cost_usd == pytest.approx(expected_cost, abs=1e-8)
+
+    # DeepSeek native format: prompt_cache_hit_tokens
+    usage_ds = SimpleNamespace(
+        prompt_tokens=10_000,
+        completion_tokens=500,
+        prompt_cache_hit_tokens=6_000,
+    )
+    fake_sdk.chat.completions.create.return_value = SimpleNamespace(
+        choices=[choice], usage=usage_ds, model="deepseek-flash"
+    )
+    resp2 = client.chat_completion([{"role": "user", "content": "hi"}])
+    assert resp2.cached_prompt_tokens == 6_000
+
+
+def test_reasoning_content_400_bidirectional_recovery() -> None:
+    # 1. DeepSeek thinking mode requires reasoning_content -> client backfills "" and retries
+    fake_sdk = MagicMock()
+    fake_sdk.chat.completions.create.side_effect = [
+        BadRequestError(
+            "The `reasoning_content` in the thinking mode must be passed back to the API.",
+            response=_mock_httpx_response(400),
+            body=None,
+        ),
+        _mock_completion(content="Recovered with backfill"),
+    ]
+    cfg = ModelConfig(name="deepseek-flash", model_id="deepseek-flash", max_retries=2)
+    client = OpenAICompatibleClient(cfg, openai_client=fake_sdk)
+    resp = client.chat_completion(
+        [
+            {"role": "user", "content": "do task"},
+            {"role": "assistant", "content": "checking", "tool_calls": []},
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        ]
+    )
+    assert resp.content == "Recovered with backfill"
+    retry_msgs = fake_sdk.chat.completions.create.call_args_list[1].kwargs["messages"]
+    assert retry_msgs[1]["reasoning_content"] == ""
+
+    # 2. Strict OpenAI endpoint rejects unknown reasoning_content -> client strips and retries
+    fake_sdk2 = MagicMock()
+    fake_sdk2.chat.completions.create.side_effect = [
+        BadRequestError(
+            "Unknown parameter: messages[1].reasoning_content",
+            response=_mock_httpx_response(400),
+            body=None,
+        ),
+        _mock_completion(content="Recovered after stripping"),
+    ]
+    client2 = OpenAICompatibleClient(cfg, openai_client=fake_sdk2)
+    resp2 = client2.chat_completion(
+        [
+            {"role": "user", "content": "do task"},
+            {"role": "assistant", "content": "checking", "reasoning_content": "chain"},
+        ]
+    )
+    assert resp2.content == "Recovered after stripping"
+    retry_msgs2 = fake_sdk2.chat.completions.create.call_args_list[1].kwargs["messages"]
+    assert "reasoning_content" not in retry_msgs2[1]
+
+
+def test_parse_response_extracts_reasoning_content_from_model_extra_and_empty_string() -> None:
+    msg_extra = SimpleNamespace(
+        content="",
+        tool_calls=[],
+        model_extra={"reasoning_content": "Step-by-step thinking"},
+    )
+    resp_extra = SimpleNamespace(
+        choices=[SimpleNamespace(message=msg_extra, finish_reason="stop")],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        model="deepseek-flash",
+    )
+    msg_empty = SimpleNamespace(
+        content="done",
+        tool_calls=[],
+        reasoning_content="",
+    )
+    resp_empty = SimpleNamespace(
+        choices=[SimpleNamespace(message=msg_empty, finish_reason="stop")],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        model="deepseek-flash",
+    )
+
+    fake_sdk = MagicMock()
+    fake_sdk.chat.completions.create.side_effect = [resp_extra, resp_empty]
+
+    client = OpenAICompatibleClient(
+        ModelConfig(name="deepseek-flash", model_id="deepseek-flash"),
+        openai_client=fake_sdk,
+    )
+    parsed_1 = client.chat_completion([{"role": "user", "content": "hi"}])
+    parsed_2 = client.chat_completion([{"role": "user", "content": "hi"}])
+
+    assert parsed_1.reasoning_content == "Step-by-step thinking"
+    assert parsed_2.reasoning_content == ""
+

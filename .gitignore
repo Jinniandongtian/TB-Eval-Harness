@@ -15,6 +15,9 @@ build/
 runs/*
 !runs/.gitkeep
 data/tb2_official/
+data/calibration/*.jsonl
+data/single_step_sets/*.jsonl
+blind-annotator/
 
 # Secrets & local env
 .env

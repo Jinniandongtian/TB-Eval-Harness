@@ -71,11 +71,25 @@ class BaseStepAgent(ABC):
 class BaseExternalAgent(ABC):
     """Managed whole-task interface for wrapping external open-source agents.
 
-    Adapters (e.g., mini-swe-agent, Terminus in Milestone 4) delegate execution inside
-    an isolated container and normalize native logs into the unified `TrialTrace` schema.
+    Adapters (e.g., mini-swe-agent, Terminus) execute inside an isolated `SandboxSession`
+    (which exposes both `.exec_command(...)` and raw `.container`) and normalize native logs
+    into the unified `TrialTrace` schema. `EvalEngine` remains solely responsible for container
+    isolation, post-execution `tests/` injection, deterministic verification, and cleanup.
     """
 
     name: str
+    scaffold_version: str = "external"
+
+    @property
+    def system_prompt(self) -> str:
+        """System prompt used by the external agent (empty string if opaque)."""
+        return ""
+
+    @property
+    def prompt_hash(self) -> str:
+        """Deterministic SHA-256 fingerprint for RunConfigSnapshot."""
+        fingerprint = self.system_prompt or f"external:{self.name}:{self.scaffold_version}"
+        return compute_prompt_hash(fingerprint)
 
     @abstractmethod
     def run_task(self, task: TaskSpec, container: Any, max_steps: int) -> TrialTrace:
